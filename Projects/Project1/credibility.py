@@ -42,13 +42,14 @@ The final score is a weighted blend of the two. See `score_url()`.
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import os
 import re
 import socket
 import sys
-from unittest import signals
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, final
@@ -245,6 +246,45 @@ PAGE_FETCH_TIMEOUT = 2.5
 MAX_PAGE_BYTES = 200_000
 
 
+def _is_public_http_url(url: str) -> bool:
+    """
+    True only for http(s) URLs whose host resolves exclusively to public addresses.
+
+    The URLs scored here come from search results, which means from the open web.
+    Without this check, `urlopen` would also follow file:// URLs (reading local
+    files) and http URLs pointing at localhost, the private network, or a cloud
+    metadata endpoint such as 169.254.169.254 — a server-side request forgery
+    (SSRF) risk once the app is deployed publicly.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parts.hostname, parts.port or None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError, ValueError):
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if not ip.is_global:
+            return False
+    return True
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-apply the public-URL check on every redirect hop."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_public_http_url(newurl):
+            raise urllib.error.URLError(f"blocked redirect to non-public URL: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
+
+
 def _fetch_page_signals(url: str) -> List[Signal]:
     """
     Fetch a small bounded portion of the page and inspect basic metadata.
@@ -256,6 +296,9 @@ def _fetch_page_signals(url: str) -> List[Signal]:
     """
     signals: List[Signal] = []
 
+    if not _is_public_http_url(url):
+        return signals
+
     request = urllib.request.Request(
         url,
         headers={
@@ -264,7 +307,7 @@ def _fetch_page_signals(url: str) -> List[Signal]:
     )
 
     try:
-        with urllib.request.urlopen(
+        with _SAFE_OPENER.open(
             request,
             timeout=PAGE_FETCH_TIMEOUT,
         ) as response:

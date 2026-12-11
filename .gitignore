@@ -1,0 +1,27 @@
+# Secrets: never commit these. Use each project's .env.example as the template.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.*
+credentials*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Editors / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Homework outputs generated with --plot / --report
+Homework/*.png
+Homework/*_report.md
